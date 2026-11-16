@@ -167,6 +167,7 @@ geckodriver = prev.geckodriver.overrideAttrs (old: rec {
     neovim
     python27
     python38
+    python310
     python311
     python312
     python313
