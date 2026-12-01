@@ -86,6 +86,7 @@ geckodriver = prev.geckodriver.overrideAttrs (old: rec {
     gettext
     lazygit
     nss.tools
+    openspec
     zlib.dev
     zlib.out
     libjpeg.dev
