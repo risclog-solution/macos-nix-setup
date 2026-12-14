@@ -45,13 +45,13 @@ class ChangelogHookTest(unittest.TestCase):
         else:
             self.git("config", "--global", "changelog.filename", "CHANGES.rst")
             self.git("config", "--global", "changelog.preprocess", LEGACY_PREPROCESS)
-            self.git(
-                "config", "--global", "hook.risclog-changelog.event",
-                "prepare-commit-msg",
-            )
+            for event in ("pre-commit", "prepare-commit-msg"):
+                self.git(
+                    "config", "--global", "--add", "hook.risclog-changelog.event", event,
+                )
             self.git(
                 "config", "--global", "hook.risclog-changelog.command",
-                shlex.join([sys.executable, str(HOOK), "--prefer-local-legacy"]),
+                shlex.join([sys.executable, str(HOOK), "--migrate-local-legacy"]),
             )
 
     def git(self, *args, check=True):
@@ -127,31 +127,91 @@ class ChangelogHookTest(unittest.TestCase):
             ["pre-commit", "configured", "prepare-commit-msg"],
         )
 
-    def test_exact_legacy_copy_runs_once_only_at_effective_hook_path(self):
-        fixture = subprocess.check_output(
-            ["git", "show", f"{LEGACY_HOOK_REV}:binaries/prepare-commit-msg"],
-            cwd=HOOK.parent, env=self.env,
-        )
+    def test_same_size_custom_hook_is_not_moved(self):
         self.stage_changelog()
         local_hook = self.repo / ".git/hooks/prepare-commit-msg"
-        local_hook.write_bytes(fixture)
-        local_hook.chmod(0o755)
-        _, message = self.run_hook()
-        self.assertEqual(message, "Fix #46937 with continuation.\n# Original comment\n")
+        size = len(self.install_legacy_hook(local_hook))
+        custom = b"#!/bin/sh\nprintf custom > custom-ran\n#".ljust(size - 1) + b"\n"
+        local_hook.write_bytes(custom)
 
+        self.assertEqual(self.commit(), "Fix #46937 with continuation.")
+        self.assertEqual(local_hook.read_bytes(), custom)
+        self.assertEqual((self.repo / "custom-ran").read_text(), "custom")
+
+    def install_legacy_hook(self, path, mode=0o755):
+        path.write_bytes(subprocess.check_output(
+            ["git", "show", f"{LEGACY_HOOK_REV}:binaries/prepare-commit-msg"],
+            cwd=HOOK.parent, env=self.env,
+        ))
+        path.chmod(mode)
+        return path.read_bytes()
+
+    def test_legacy_copy_is_backed_up_before_first_commit(self):
+        self.stage_changelog()
+        local_hook = self.repo / ".git/hooks/prepare-commit-msg"
+        previous_backup = local_hook.with_name("prepare-commit-msg.legacy-previous")
+        previous_backup.write_text("existing backup")
+        fixture = self.install_legacy_hook(local_hook)
+
+        self.assertEqual(self.commit(), "Fix #46937 with continuation.")
+        self.assertFalse(local_hook.exists())
+        backup, = set(local_hook.parent.glob("prepare-commit-msg.legacy-*")) - {previous_backup}
+        self.assertEqual(backup.read_bytes(), fixture)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(previous_backup.read_text(), "existing backup")
+
+    def test_only_effective_executable_legacy_hook_is_moved(self):
+        self.stage_changelog()
+        inactive = self.repo / ".git/hooks/prepare-commit-msg"
+        fixture = self.install_legacy_hook(inactive)
         hooks = self.repo / "custom hooks"
         hooks.mkdir()
         self.git("config", "core.hooksPath", "custom hooks")
+        target = hooks / "legacy-source"
+        target.write_bytes(fixture)
+        target.chmod(0o644)
+        custom_hook = hooks / inactive.name
+        custom_hook.symlink_to(target.name)
+
         _, message = self.run_hook()
+        self.assertTrue(custom_hook.is_symlink())
         self.assertEqual(message, "Fix #46937 with continuation.\n# Original comment\n")
 
-        custom_hook = hooks / local_hook.name
-        shutil.copy2(local_hook, custom_hook)
-        custom_hook.chmod(0o644)
-        _, message = self.run_hook()
-        self.assertEqual(message, "Fix #46937 with continuation.\n# Original comment\n")
-        custom_hook.chmod(0o755)
+        target.chmod(0o755)
         self.assertEqual(self.commit(), "Fix #46937 with continuation.")
+        self.assertEqual(inactive.read_bytes(), fixture)
+        self.assertFalse(custom_hook.is_symlink())
+        backup, = hooks.glob("prepare-commit-msg.legacy-*")
+        self.assertTrue(backup.is_symlink())
+        self.assertEqual(backup.readlink(), Path(target.name))
+        self.assertEqual(target.read_bytes(), fixture)
+
+    def test_no_verify_backs_up_legacy_before_asking_for_retry(self):
+        self.stage_changelog()
+        local_hook = self.repo / ".git/hooks/prepare-commit-msg"
+        fixture = self.install_legacy_hook(local_hook)
+
+        result = self.git("commit", "--no-verify", "-m", "Explicit", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("retry the commit", result.stderr)
+        self.assertFalse(local_hook.exists())
+        backup, = local_hook.parent.glob("prepare-commit-msg.legacy-*")
+        self.assertEqual(backup.read_bytes(), fixture)
+        self.assertEqual(self.commit("--no-verify", "-m", "Explicit"), "Explicit")
+
+    def test_external_hooks_directory_requires_manual_migration(self):
+        self.stage_changelog()
+        hooks = self.root / "shared-hooks"
+        hooks.mkdir()
+        local_hook = hooks / "prepare-commit-msg"
+        fixture = self.install_legacy_hook(local_hook)
+        self.git("config", "core.hooksPath", str(hooks))
+
+        result = self.git("commit", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("manually; it is outside this repository", result.stderr)
+        self.assertEqual(list(hooks.iterdir()), [local_hook])
+        self.assertEqual(local_hook.read_bytes(), fixture)
 
     def test_existing_hooks_path_is_preserved(self):
         hooks = self.repo / "custom-hooks"

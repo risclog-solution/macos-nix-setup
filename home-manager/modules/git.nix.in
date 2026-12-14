@@ -22,11 +22,11 @@
         changelog.preprocess = "lambda x: ' '.join([l.strip() for l in x.splitlines() if l.strip()]).replace('https://redmine.risclog.de/issues/', '#')";
 
         hook.risclog-changelog = {
-          event = "prepare-commit-msg";
+          event = [ "pre-commit" "prepare-commit-msg" ];
           command = lib.escapeShellArgs [
             "${pkgs.python312}/bin/python3.12"
             "${../../binaries/prepare-commit-msg}"
-            "--prefer-local-legacy"
+            "--migrate-local-legacy"
           ];
         };
 

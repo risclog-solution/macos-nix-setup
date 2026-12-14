@@ -26,6 +26,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 
 
 __version__ = '1.2.dev0'
@@ -42,9 +43,14 @@ LEGACY_HOOK_SIZE = 2935
 
 def main():
     args = sys.argv[1:]
-    prefer_local_legacy = args[0] == '--prefer-local-legacy'
-    if prefer_local_legacy:
+    if args[:1] == ['--migrate-local-legacy']:
         args = args[1:]
+        backup = migrate_local_legacy_hook()
+        if not args:  # pre-commit receives no arguments
+            return
+        if backup is not None:
+            # Git has already queued the old path for this event.
+            raise ValueError('legacy hook already moved; retry the commit')
     filename = args[0]
     mode = args[1] if len(args) > 1 else 'empty'
     if mode != 'empty':
@@ -68,9 +74,6 @@ def main():
             line.strip() for line in changelog.splitlines() if line.strip()
         ).replace('https://redmine.risclog.de/issues/', '#')
 
-    if prefer_local_legacy and has_local_legacy_hook():
-        return
-
     with io.open(filename) as f:
         original = f.read()
     # Git runs the conventional template hook after the configured global hook.
@@ -81,11 +84,43 @@ def main():
         output.write(original)
 
 
-def has_local_legacy_hook():
-    path = Path(os.fsdecode(subprocess.run(
-        ['git', 'rev-parse', '--git-path', 'hooks/prepare-commit-msg'],
+def git_path(*args):
+    return Path(os.fsdecode(subprocess.run(
+        ['git', 'rev-parse', *args],
         capture_output=True, check=True,
     ).stdout.removesuffix(b'\n')))
+
+
+def migrate_local_legacy_hook():
+    path = git_path('--git-path', 'hooks/prepare-commit-msg')
+    if not has_local_legacy_hook(path):
+        return None
+
+    # Resolve the directory only; the final path may be the symlink to move.
+    directory = path.parent.resolve()
+    repo_paths = (
+        git_path('--git-common-dir').resolve(),
+        git_path('--show-toplevel').resolve(),
+    )
+    if not any(directory.is_relative_to(root) for root in repo_paths):
+        raise ValueError(
+            f'move the legacy hook at {str(path)!r} manually; it is outside this repository')
+
+    # Keep symlinks relative to the same directory and never replace an existing backup.
+    path = directory / path.name
+    descriptor, name = tempfile.mkstemp(prefix=f'{path.name}.legacy-', dir=directory)
+    os.close(descriptor)
+    backup = Path(name)
+    try:
+        path.rename(backup)
+    except OSError:
+        backup.unlink()
+        raise
+    print(f'prepare-commit-msg: legacy hook backed up at {str(backup)!r}', file=sys.stderr)
+    return backup
+
+
+def has_local_legacy_hook(path):
     try:
         info = path.stat()
         if (not stat.S_ISREG(info.st_mode) or info.st_size != LEGACY_HOOK_SIZE
