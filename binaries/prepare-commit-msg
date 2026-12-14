@@ -18,7 +18,12 @@
 # this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+import hashlib
 import io
+import os
+from pathlib import Path
+import re
+import stat
 import subprocess
 import sys
 
@@ -26,45 +31,87 @@ import sys
 __version__ = '1.2.dev0'
 
 
-if sys.version_info >= (3,):
-    text = str
-else:
-    text = unicode
+LEGACY_PREPROCESS = (
+    "lambda x: ' '.join([l.strip() for l in x.splitlines() if l.strip()])"
+    ".replace('https://redmine.risclog.de/issues/', '#')"
+)
+# Exact previous repository version (d8c8002), not arbitrary local hooks.
+LEGACY_HOOK_SHA256 = 'd1fa60b44e6e5cb4fc75a9f548f0cd868d4bbd5784a011ecdb0b874d26204aca'
+LEGACY_HOOK_SIZE = 2935
 
 
 def main():
-    filename = sys.argv[1]
-    try:
-        mode = sys.argv[2]
-    except IndexError:
-        mode = 'empty'
+    args = sys.argv[1:]
+    prefer_local_legacy = args[0] == '--prefer-local-legacy'
+    if prefer_local_legacy:
+        args = args[1:]
+    filename = args[0]
+    mode = args[1] if len(args) > 1 else 'empty'
     if mode != 'empty':
         return
 
-    changelog_file = cmd('git config --get changelog.filename')
-    if not changelog_file:
+    changelog_file = get_config('changelog.filename')
+    if changelog_file is None:
         changelog_file = 'CHANGES'
+    if not changelog_file:
+        raise ValueError('changelog.filename must not be empty')
     changelog = normalize_log(get_diff(changelog_file))
+    if not changelog:
+        return
 
-    preprocess = cmd('git config --get changelog.preprocess')
+    preprocess = get_config('changelog.preprocess')
     if preprocess:
-        import re
-        preprocess = eval(
-            preprocess, {'re': re, '__builtins__': __builtins__})
-        changelog = preprocess(changelog)
+        if preprocess != LEGACY_PREPROCESS:
+            raise ValueError(
+                'unsupported changelog.preprocess; use the setup default or unset it')
+        changelog = ' '.join(
+            line.strip() for line in changelog.splitlines() if line.strip()
+        ).replace('https://redmine.risclog.de/issues/', '#')
+
+    if prefer_local_legacy and has_local_legacy_hook():
+        return
 
     with io.open(filename) as f:
         original = f.read()
+    # Git runs the conventional template hook after the configured global hook.
+    if original.startswith(changelog):
+        return
     with io.open(filename, 'w') as output:
         output.write(changelog)
         output.write(original)
 
 
+def has_local_legacy_hook():
+    path = Path(os.fsdecode(subprocess.run(
+        ['git', 'rev-parse', '--git-path', 'hooks/prepare-commit-msg'],
+        capture_output=True, check=True,
+    ).stdout.removesuffix(b'\n')))
+    try:
+        info = path.stat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_size != LEGACY_HOOK_SIZE
+                or not os.access(path, os.X_OK)):
+            return False
+        with path.open('rb') as hook:
+            return hashlib.sha256(
+                hook.read(LEGACY_HOOK_SIZE + 1)).hexdigest() == LEGACY_HOOK_SHA256
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return False
+
+
 def get_diff(filename):
     result = []
-    diff = cmd('git diff --no-color --staged {}'.format(filename))
+    diff = cmd([
+        'git', '--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff',
+        '--no-textconv', '--no-renames', '--ignore-submodules=all',
+        '--unified=0', '--staged', '--', filename,
+    ])
+    in_hunk = False
     for line in diff.splitlines():
-        if line.startswith('+') and not line.startswith('+++'):
+        if line.startswith('diff --git '):
+            in_hunk = False
+        elif line.startswith('@@ '):
+            in_hunk = True
+        elif in_hunk and line.startswith('+'):
             result.append(line[1:].rstrip().expandtabs())
     return result
 
@@ -72,7 +119,6 @@ def get_diff(filename):
 # Taken from <https://bitbucket.org/birkenfeld/hgchangelog>
 def normalize_log(lines):
     """Outdents newly inserted list items."""
-    import re
     _bullet_re = re.compile(r'\s*[-+*]\s+')
     last_indention = 0
     for idx, line in enumerate(lines):
@@ -83,17 +129,28 @@ def normalize_log(lines):
         elif last_indention:
             if not line[:last_indention].strip():
                 lines[idx] = line[last_indention:]
-    return text('\n').join(lines)
+    return '\n'.join(lines)
 
 
-def cmd(cmd):
-    process = subprocess.Popen(
-        cmd, shell=True,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.PIPE)
-    stdout, stderr = process.communicate()
-    # XXX This simply assumes utf8 -- is that feasible?
-    return stdout.strip().decode('utf8')
+def get_config(key):
+    process = subprocess.run(
+        ['git', 'config', '--get', key], capture_output=True, check=False)
+    if process.returncode == 1 and not process.stdout and not process.stderr:
+        return None
+    process.check_returncode()
+    return process.stdout.decode('utf8').removesuffix('\n')
+
+
+def cmd(args):
+    return subprocess.run(
+        args, capture_output=True, check=True).stdout.decode('utf8')
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print('prepare-commit-msg: {}'.format(error), file=sys.stderr)
+        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+            print(error.stderr.decode('utf8', errors='replace'), file=sys.stderr)
+        sys.exit(1)

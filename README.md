@@ -20,6 +20,67 @@ The installation consists of the following steps:
 - Am Ende im iTerm noch `p10k configure` ausführen, damit die Schriftarten passen
 
 
+Global changelog commit hook (Redmine #46937)
+-------------------------------------------
+
+Home Manager registers `hook.risclog-changelog.event = prepare-commit-msg`
+and a command using Nix's Python 3.12 and an immutable copy of the hook.
+This requires Git with configuration-based hooks (tested with Git 2.56.1).
+It also works in existing repositories without installing a local hook.
+No `core.hooksPath` is set: conventional repository hooks (or hooks in an
+already configured hooks directory) still run after configured hooks.
+
+Staged additions to `CHANGES.rst` prefill commits opened without an explicit
+message; `-m`, `-F`, merge, squash and amend messages remain unchanged.
+`changelog.filename` is a literal path, not a command or pathspec.
+The existing global `changelog.preprocess` value is unchanged for compatibility.
+The updated hook recognizes that exact value without evaluating it, joins
+nonempty lines and shortens Redmine issue links to `#123`. Unsetting it
+preserves multiline normalization; other expressions are rejected.
+
+The template symlink remains in place. Once its target has been updated,
+running the same hook globally and locally does not duplicate the prefix.
+Copies of the updated script are also idempotent. If the executable at Git's
+effective `prepare-commit-msg` path (including a custom `core.hooksPath`) is
+byte-for-byte identical to the previous version in this setup, the global
+hook leaves prefilling to that local hook. Modified or other older copies
+are not recognized and may still duplicate the prefix. Local legacy scripts
+are not secured by the global hook: they retain their original Python
+evaluation and shell behavior until replaced. Inspect local hooks and update
+only identified copies of this changelog script; do not overwrite unrelated
+or custom hooks.
+
+To take over a reviewed worktree change, merge/apply it to `/opt/nixpkgs` first.
+`install.sh` normally regenerates ignored personal `.nix` files from `.nix.in`
+templates; `update_nix` downloads and runs that full installer. Merely switching
+Home Manager after updating the tracked template leaves an old generated
+`home-manager/modules/git.nix` unchanged.
+
+For a targeted activation, manually transfer the `hook.risclog-changelog`
+settings from `home-manager/modules/git.nix.in` into
+the existing personal `home-manager/modules/git.nix`, preserving user name,
+email and other personal settings. Alternatively regenerate that file from
+the template and substitute `USERFULLNAME`/`USEREMAIL` as `install.sh` does.
+Then review/build the existing personal flake and, when authorized, activate:
+
+```
+nix run github:nix-community/home-manager -- build --flake path:/opt/nixpkgs/#rlmbp2025
+nix run github:nix-community/home-manager -- switch --flake path:/opt/nixpkgs/#rlmbp2025
+```
+
+Do not run `install.sh` or `update_nix` just to activate this targeted change.
+No `git init` or hook removal in existing repositories is needed.
+Before takeover, retain the previous personal `git.nix` for rollback; restoring
+it and switching Home Manager removes the global registration. The updated
+local template script remains safe to use on its own.
+
+Isolated regression tests (no activation or personal Git config changes):
+
+```
+python3.12 -m unittest discover -s tests -v
+```
+
+
 Restore from Time Machine backup
 --------------------------------
 
