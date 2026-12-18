@@ -18,6 +18,16 @@
         system = "aarch64-darwin";
         overlays = [
           (final: prev: {
+            # Keep the Python 2 EOL exception scoped to the pinned legacy input.
+            python27 = let
+              legacyPkgs = import nixpkgs-py310 {
+                inherit (prev.stdenv.hostPlatform) system;
+                config.permittedInsecurePackages = [ "python-2.7.18.12" ];
+              };
+            in legacyPkgs.python27.overrideAttrs (old: {
+              meta = old.meta // { priority = 10; };
+            });
+
             # python38 was removed from nixpkgs; take it from 23.11
             python38 = let
               dir = "${nixpkgs-py38}/pkgs/development/interpreters/python";

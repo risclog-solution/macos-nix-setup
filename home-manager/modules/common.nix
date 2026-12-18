@@ -67,7 +67,6 @@ geckodriver = prev.geckodriver.overrideAttrs (old: rec {
   nixpkgs.config.allowUnsupportedSystem = true;
   nixpkgs.config.allowUnfree = true;
   nixpkgs.config.permittedInsecurePackages = [
-    "python-2.7.18.12"
     "tmate-unstable-2022-08-07"
   ];
 

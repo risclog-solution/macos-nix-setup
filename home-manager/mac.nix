@@ -33,8 +33,6 @@
         pkgs.lib.attrsets.recursiveUpdate attrs { meta.priority = 100; });
       python311 = pkgs.python311.overrideAttrs (attrs:
         pkgs.lib.attrsets.recursiveUpdate attrs { meta.priority = 50; });
-      python27 = pkgs.python27.overrideAttrs (attrs:
-        pkgs.lib.attrsets.recursiveUpdate attrs { meta.priority = 10; });
     };
 
 }
